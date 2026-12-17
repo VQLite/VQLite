@@ -111,18 +111,39 @@ class Vqlite:
         response = self.request('POST', self.api_url + f'/collection/{collection_name}/train', data=payload_json)
         return json.loads(response.text)
 
-    def search_collection(self, collection_name, query_vecs, topk=30, nprobe=128, reorder=128, timeout=60):
+    def search_collection(self, collection_name, query_vecs, topk=30, nprobe=128, reorder=128, timeout=60, rerank=None):
+        opt = {
+            'topk': topk,
+            'nprobe': nprobe,
+            'reorder': reorder,
+            'timeout': timeout
+        }
+        if rerank is not None:
+            opt['rerank'] = rerank
         payload = {
             'vectors': query_vecs,
-            'opt': {
-                'topk': topk,
-                'nprobe': nprobe,
-                'reorder': reorder,
-                'timeout': timeout
-            }
+            'opt': opt
         }
         payload_json = json.dumps(payload)
         response = self.request('POST', self.api_url + f'/collection/{collection_name}/search', data=payload_json)
+        return json.loads(response.text)
+
+    def search_collections(self, collection_names: List[str], query_vecs, topk=30, nprobe=128, reorder=128, timeout=60, rerank=None):
+        opt = {
+            'topk': topk,
+            'nprobe': nprobe,
+            'reorder': reorder,
+            'timeout': timeout
+        }
+        if rerank is not None:
+            opt['rerank'] = rerank
+        payload = {
+            'vectors': query_vecs,
+            'opt': opt,
+            'collections': collection_names
+        }
+        payload_json = json.dumps(payload)
+        response = self.request('POST', self.api_url + f'/collection/search', data=payload_json)
         return json.loads(response.text)
 
     def add_document(self, collection_name, document: Document):
@@ -153,4 +174,12 @@ class Vqlite:
         }
         payload_json = json.dumps(payload)
         response = self.request('DELETE', self.api_url + f'/collection/{collection_name}/document', data=payload_json)
+        return json.loads(response.text)
+
+    def update_segment_vector_max_size(self, segment_vector_max_size):
+        payload = {
+            "segment_vector_max_size": segment_vector_max_size
+        }
+        payload_json = json.dumps(payload)
+        response = self.request('POST', self.api_url + f'/config', data=payload_json)
         return json.loads(response.text)

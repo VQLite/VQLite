@@ -1,1 +1,174 @@
 syntax = "proto3";
+
+package vqlite;
+
+// 最佳实践：使用完整的 Go 模块路径。
+// 假设你的 go.mod 文件中是 `module vqlite`。
+option go_package = "vqlite/pb";
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/empty.proto";
+
+// VQLiteService 定义了所有可用的 gRPC 接口
+service VQLiteService {
+  // --- 系统接口 ---
+  rpc Ping(google.protobuf.Empty) returns (PingResponse);
+  rpc GetStatistics(google.protobuf.Empty) returns (VQLiteStatisticsResponse);
+  rpc UpdateConfig(UpdateConfigRequest) returns (StatusResponse);
+
+  // --- 集合管理接口 ---
+  rpc CreateCollection(CreateCollectionRequest) returns (CollectionStatisticsResponse);
+  rpc DropCollection(DropCollectionRequest) returns (StatusResponse);
+  rpc TrainCollection(TrainCollectionRequest) returns (StatusResponse);
+  rpc LoadCollection(LoadCollectionRequest) returns (StatusResponse);
+  rpc DetachCollection(DetachCollectionRequest) returns (StatusResponse);
+
+  // --- 数据导出接口 ---
+  rpc DumpCollection(DumpCollectionRequest) returns (StatusResponse);
+  rpc DumpCollectionMetadata(DumpCollectionMetadataRequest) returns (StatusResponse);
+  rpc DumpCollectionIndex(DumpCollectionIndexRequest) returns (StatusResponse);
+
+  // --- 搜索接口 ---
+  rpc Search(SearchRequest) returns (SearchResponse);
+  rpc SearchMultipleCollections(SearchMultipleCollectionsRequest) returns (SearchResponse);
+
+  // --- 文档管理接口 ---
+  rpc AddDocument(AddDocumentRequest) returns (StatusResponse);
+  rpc BatchAddDocuments(BatchAddDocumentsRequest) returns (StatusResponse);
+  rpc DeleteDocument(DeleteDocumentRequest) returns (CountResponse);
+  rpc UpdateDocumentMetadata(UpdateDocumentMetadataRequest) returns (CountResponse);
+  rpc GetDocumentMetadata(GetDocumentMetadataRequest) returns (GetDocumentMetadataResponse);
+}
+
+// --- 通用消息体 ---
+message StatusResponse { string status = 1; string message = 2; }
+message PingResponse { string status = 1; }
+message UpdateConfigRequest { int64 segment_vector_max_size = 1; }
+message CountResponse { string status = 1; int64 count = 2; }
+message Vector { repeated float values = 1; }
+message QueryOptions { int32 top_k = 1; int32 n_probe = 2; int32 reorder = 3; int32 timeout = 4; optional int32 rerank = 5; }
+message CollectionStatisticsResponse { string status = 1; CollectionStatistics data = 2; }
+message VQLiteStatisticsResponse { string status = 1; VQLiteStatistics data = 2; }
+
+// --- 集合管理请求 ---
+message CreateCollectionRequest { string name = 1; int32 dim = 2; }
+message DropCollectionRequest { string collection_name = 1; }
+message TrainCollectionRequest { string collection_name = 1; int32 threads = 2; bool ignore_check = 3; }
+message LoadCollectionRequest { string collection_name = 1; }
+message DetachCollectionRequest { string collection_name = 1; }
+message DumpCollectionRequest { string collection_name = 1; }
+message DumpCollectionMetadataRequest { string collection_name = 1; }
+message DumpCollectionIndexRequest { string collection_name = 1; }
+
+// --- 搜索请求/响应 ---
+message SearchRequest {
+  string collection_name = 1;
+  repeated Vector vectors = 2;
+  QueryOptions opt = 3;
+}
+
+message SearchMultipleCollectionsRequest {
+  repeated string collection_names = 1;
+  repeated Vector vectors = 2;
+  QueryOptions opt = 3;
+}
+
+message SearchResultItem {
+  string vqid = 1;
+  float score = 2;
+  google.protobuf.Struct metadata = 3;
+  int64 tag = 4;
+}
+
+message SearchResultList {
+  repeated SearchResultItem items = 1;
+}
+
+message SearchResponse {
+  string status = 1;
+  repeated SearchResultList data = 2;
+}
+
+// --- 文档管理请求/响应 ---
+message Document {
+  string vqid = 1;
+  google.protobuf.Struct metadata = 2;
+  repeated Vector vectors = 3;
+  repeated int64 vectors_tag = 4;
+}
+
+message AddDocumentRequest {
+  string collection_name = 1;
+  Document document = 2;
+}
+
+message BatchAddDocumentsRequest {
+  string collection_name = 1;
+  repeated Document documents = 2;
+}
+
+message DeleteDocumentRequest {
+  string collection_name = 1;
+  string vqid = 2;
+}
+
+message UpdateDocumentMetadataRequest {
+  string collection_name = 1;
+  string vqid = 2;
+  google.protobuf.Struct metadata = 3;
+}
+
+message GetDocumentMetadataRequest {
+  string collection_name = 1;
+  string vqid = 2;
+  bool all = 3;
+}
+
+message DocumentMetadataResult {
+  string vqid = 1;
+  google.protobuf.Value data = 2;
+  uint64 segment_id = 3;
+}
+
+message GetDocumentMetadataResponse {
+  string status = 1;
+  repeated DocumentMetadataResult data = 2;
+}
+
+
+// --- 统计信息消息 (从 core/types.go 映射) ---
+message IndexStatistics {
+  int64 dataset_size = 1;
+  int64 vid_size = 2;
+  int64 index_size = 3;
+  int32 nlist = 4;
+  int32 vec_dim = 5;
+  int64 brute_threshold = 6;
+  bool is_brute = 7;
+  string status = 8;
+  uint64 trained_at = 9;
+}
+
+message SegmentStatistics {
+  uint64 segment_id = 1;
+  int32 dim = 2;
+  IndexStatistics index_statistics = 3;
+  int64 vector_count = 4;
+  int64 doc_count = 5;
+}
+
+message CollectionStatistics {
+  string collection_name = 1;
+  repeated SegmentStatistics segments = 2;
+  uint64 segment_count = 3;
+  int64 total_index_size = 4;
+  uint64 vector_count = 5;
+  uint64 doc_count = 6;
+}
+
+message VQLiteStatistics {
+  repeated CollectionStatistics collections = 1;
+  uint64 collection_count = 2;
+  int64 total_index_size = 3;
+  uint64 total_doc_count = 4;
+}

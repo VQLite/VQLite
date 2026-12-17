@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"github.com/rs/zerolog/log"
 	"io"
 	"os"
 	"path"
@@ -30,36 +29,16 @@ func IsDir(path string) bool {
 	return s.IsDir()
 }
 
-// CreatNestedFile 给定path创建文件，如果目录不存在就递归创建
-func CreatNestedFile(path string) (*os.File, error) {
-	basePath := filepath.Dir(path)
-	if !Exists(basePath) {
-		err := os.MkdirAll(basePath, 0700)
-		if err != nil {
-			log.Warn().Msgf("cannot create dir，%s", err)
-			return nil, err
-		}
-	}
-
-	return os.Create(path)
-}
-
-func CreateDirPath(dirPath string) bool {
-	if !Exists(dirPath) {
-		err := os.MkdirAll(dirPath, 0700)
-		if err != nil {
-			log.Warn().Msgf("cannot create dir，%s", err)
-			return false
-		}
-	}
-	return true
+// CreateDirPath creates a directory if it does not exist.
+func CreateDirPath(dirPath string) error {
+	return os.MkdirAll(dirPath, 0755)
 }
 
 func DeleteDir(path string) error {
 	return os.RemoveAll(path)
 }
 
-// IsEmpty 返回给定目录是否为空目录
+// IsEmpty returns whether the given directory is empty.
 func IsEmpty(name string) (bool, error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -72,40 +51,6 @@ func IsEmpty(name string) (bool, error) {
 		return true, nil
 	}
 	return false, err // Either not empty or error, suits both cases
-}
-
-func ParsePath(path string) string {
-	path = strings.TrimRight(path, "/")
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	return path
-}
-
-func RemoveLastSlash(path string) string {
-	if len(path) > 1 {
-		return strings.TrimSuffix(path, "/")
-	}
-	return path
-}
-
-func Dir(path string) string {
-	idx := strings.LastIndex(path, "/")
-	if idx == 0 {
-		return "/"
-	}
-	if idx == -1 {
-		return path
-	}
-	return path[:idx]
-}
-
-func Base(path string) string {
-	idx := strings.LastIndex(path, "/")
-	if idx == -1 {
-		return path
-	}
-	return path[idx+1:]
 }
 
 func Join(elem ...string) string {
@@ -145,16 +90,22 @@ func RemoveIndex(s []os.DirEntry, index int) []os.DirEntry {
 	return append(s[:index], s[index+1:]...)
 }
 
-func FilterValidSegmentDirs(segmentsDirs []os.DirEntry) {
-	for i := 0; i < len(segmentsDirs); i++ {
-		if !segmentsDirs[i].IsDir() {
-			RemoveIndex(segmentsDirs, i)
+func FilterValidSegmentDirs(segmentsDirs []os.DirEntry) []os.DirEntry {
+	filtered := segmentsDirs[:0]
+	for _, de := range segmentsDirs {
+		if !de.IsDir() {
+			continue
 		}
-		sParts := strings.Split(segmentsDirs[i].Name(), "_")
+		sParts := strings.Split(de.Name(), "_")
 		if len(sParts) != 2 {
-			RemoveIndex(segmentsDirs, i)
+			continue
 		}
+		if _, err := strconv.ParseUint(sParts[1], 10, 64); err != nil {
+			continue
+		}
+		filtered = append(filtered, de)
 	}
+	return filtered
 }
 func SortFileNameAscend(segmentsDirs []os.DirEntry) {
 
@@ -169,3 +120,5 @@ func SortFileNameAscend(segmentsDirs []os.DirEntry) {
 		return a < b
 	})
 }
+
+func GetBaseName(path string) string { return filepath.Base(path) }

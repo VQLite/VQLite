@@ -2,12 +2,13 @@
 package logging
 
 import (
+	"io"
+	"os"
+	"path/filepath"
+
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"gopkg.in/natefinch/lumberjack.v2"
-	"io"
-	"os"
-	"path"
 )
 
 // Config Configuration for logging
@@ -48,10 +49,19 @@ func Configure(config Config) *Logger {
 	var writers []io.Writer
 
 	if config.ConsoleLoggingEnabled {
-		writers = append(writers, zerolog.ConsoleWriter{Out: os.Stderr})
+		if config.EncodeLogsAsJson {
+			writers = append(writers, os.Stderr)
+		} else {
+			writers = append(writers, zerolog.ConsoleWriter{Out: os.Stderr})
+		}
 	}
 	if config.FileLoggingEnabled {
-		writers = append(writers, newRollingFile(config))
+		if rollingWriter := newRollingFile(config); rollingWriter != nil {
+			writers = append(writers, rollingWriter)
+		}
+	}
+	if len(writers) == 0 {
+		writers = append(writers, io.Discard)
 	}
 	mw := io.MultiWriter(writers...)
 
@@ -80,23 +90,27 @@ func newRollingFile(config Config) io.Writer {
 	}
 
 	return &lumberjack.Logger{
-		Filename:   path.Join(config.Directory, config.Filename),
+		Filename:   filepath.Join(config.Directory, config.Filename),
 		MaxBackups: config.MaxBackups, // files
 		MaxSize:    config.MaxSize,    // megabytes
 		MaxAge:     config.MaxAge,     // days
 	}
 }
 
-func InitLogger() {
-	logger := Configure(Config{
+func DefaultConfig() Config {
+	return Config{
 		ConsoleLoggingEnabled: true,
-		EncodeLogsAsJson:      true,
+		EncodeLogsAsJson:      false,
 		FileLoggingEnabled:    true,
 		Directory:             "logs",
 		Filename:              "vqlite.log",
 		MaxSize:               100,
 		MaxBackups:            3,
 		MaxAge:                30,
-	})
+	}
+}
+
+func InitLogger(config Config) {
+	logger := Configure(config)
 	log.Logger = *logger.Logger
 }

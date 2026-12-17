@@ -1,6 +1,21 @@
 serviceConfig:
   host: 0.0.0.0
   port: 8880
+  grpcPort: 0
   runMode: debug
   dataPath: ./vqlite_data
   segmentVectorMaxSize: 10000000
+  segmentLoadConcurrency: 4
+  # 0 means runtime.GOMAXPROCS(0). These pools bound cgo calls to avoid unbounded OS thread growth.
+  cgoSearchPoolSize: 0
+  cgoDynamicPoolSize: 0
+
+loggingConfig:
+  consoleLoggingEnabled: true
+  encodeLogsAsJson: false
+  fileLoggingEnabled: true
+  directory: ./logs
+  filename: vqlite.log
+  maxSize: 100
+  maxBackups: 3
+  maxAge: 30

@@ -1,13 +1,14 @@
 package routes
 
 import (
+	"vqlite/config"
+	"vqlite/core"
+	"vqlite/handlers"
+
 	"github.com/chenjiandongx/ginprom"
 	"github.com/gin-contrib/pprof"
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"vqlite/config"
-	"vqlite/core"
-	"vqlite/handlers"
 )
 
 func InitRouter() *gin.Engine {
@@ -41,6 +42,9 @@ func InitRouter() *gin.Engine {
 		api.DELETE("/collection/:target", handlers.DropCollection)
 		// search
 		api.POST("/collection/:target/search", handlers.SearchCollection)
+
+		api.POST("/collection/search", handlers.SearchMultipleCollections)
+
 		// train
 		api.POST("/collection/:target/train", handlers.TrainCollection)
 
@@ -51,13 +55,17 @@ func InitRouter() *gin.Engine {
 		api.POST("/collection/:target/dump/index", handlers.DumpCollectionIndex)
 		// load collection
 		api.POST("/collection/:target/load", handlers.LoadCollection)
-
+		// detach collection
+		api.POST("/collection/:target/detach", handlers.DetachCollection)
 		// docs
 		api.POST("/collection/:target/document", handlers.AddDocument)
 		api.POST("/collection/:target/document/batch", handlers.BatchAddDocuments)
 		api.DELETE("/collection/:target/document", handlers.DeleteDocument)
 		api.PUT("/collection/:target/document", handlers.UpdateDocumentMetadata)
 		api.GET("/collection/:target/document", handlers.GetDocumentMetadata)
+
+		// update config
+		api.POST("/config", handlers.UpdateConfig)
 	}
 
 	pprof.Register(r)

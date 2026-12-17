@@ -1,5 +1,7 @@
 package conc
 
+import "sync/atomic"
+
 // copy from Milvus: milvus/pkg/util/conc/future.go
 type future interface {
 	wait()
@@ -14,6 +16,7 @@ type Future[T any] struct {
 	ch    chan struct{}
 	value T
 	err   error
+	done  atomic.Bool
 }
 
 func newFuture[T any]() *Future[T] {
@@ -38,6 +41,11 @@ func (future *Future[T]) Value() T {
 	<-future.ch
 
 	return future.value
+}
+
+// Done indicates whether the async task has completed.
+func (future *Future[T]) Done() bool {
+	return future.done.Load()
 }
 
 // False if error occurred,
@@ -69,8 +77,11 @@ func (future *Future[T]) Inner() <-chan struct{} {
 func Go[T any](fn func() (T, error)) *Future[T] {
 	future := newFuture[T]()
 	go func() {
+		defer func() {
+			future.done.Store(true)
+			close(future.ch)
+		}()
 		future.value, future.err = fn()
-		close(future.ch)
 	}()
 	return future
 }
@@ -86,4 +97,15 @@ func AwaitAll[T future](futures ...T) error {
 	}
 
 	return nil
+}
+
+// BlockOnAll waits for all futures and returns the first error.
+func BlockOnAll[T future](futures ...T) error {
+	var err error
+	for i := range futures {
+		if e := futures[i].Err(); e != nil && err == nil {
+			err = e
+		}
+	}
+	return err
 }

@@ -3,8 +3,10 @@ package conc
 // copy from Milvus: milvus/pkg/util/conc/options.go
 
 import (
-	"github.com/panjf2000/ants/v2"
 	"time"
+
+	"github.com/panjf2000/ants/v2"
+	"github.com/rs/zerolog/log"
 )
 
 type poolOption struct {
@@ -33,18 +35,23 @@ func (opt *poolOption) antsOptions() []ants.Option {
 	// ants recovers panic by default
 	// however the error is not returned
 	result = append(result, ants.WithPanicHandler(func(v any) {
+		opt.handlePanic(v)
 		if !opt.concealPanic {
 			panic(v)
 		}
 	}))
-	if opt.panicHandler != nil {
-		result = append(result, ants.WithPanicHandler(opt.panicHandler))
-	}
 	if opt.expiryDuration > 0 {
 		result = append(result, ants.WithExpiryDuration(opt.expiryDuration))
 	}
 
 	return result
+}
+
+func (opt *poolOption) handlePanic(v any) {
+	log.Error().Interface("panic", v).Msg("conc pool panicked")
+	if opt.panicHandler != nil {
+		opt.panicHandler(v)
+	}
 }
 
 // PoolOption options function to setup conc.
@@ -87,6 +94,12 @@ func WithExpiryDuration(d time.Duration) PoolOption {
 func WithConcealPanic(v bool) PoolOption {
 	return func(opt *poolOption) {
 		opt.concealPanic = v
+	}
+}
+
+func WithPanicHandler(fn func(any)) PoolOption {
+	return func(opt *poolOption) {
+		opt.panicHandler = fn
 	}
 }
 

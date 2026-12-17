@@ -1,19 +1,25 @@
 package go_scann
 
 // #cgo CXXFLAGS: -std=c++17 -I. -Igo-scann
-// #cgo LDFLAGS: -L. -ltensorflow_framework -lvqindex_api -lpthread
+// #cgo LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../vqindex/libs -Wl,-rpath,${SRCDIR}/../../vqindex/libs -lvqindex_api -lpthread
 // #include "vqindex_api.h"
 // #include <stdlib.h>
 // #include <stdio.h>
 // #include <stdlib.h>
 import "C"
 import (
+	"context"
+	"encoding/json"
 	"fmt"
-	"github.com/rs/zerolog/log"
+	"os"
+	"path/filepath"
 	"sync"
 	"unsafe"
+	vqlerrors "vqlite/errors"
 	"vqlite/utils"
 	"vqlite/utils/conc"
+
+	"github.com/rs/zerolog/log"
 )
 
 type IndexStatistics struct {
@@ -25,6 +31,7 @@ type IndexStatistics struct {
 	BruteThreshold int64  `json:"brute_threshold"`
 	IsBrute        bool   `json:"is_brute"`
 	Status         string `json:"status"`
+	TrainedAt      uint64 `json:"trained_at"`
 }
 
 type VidScore struct {
@@ -38,8 +45,16 @@ type ScaNNIndex struct {
 	Dim          int
 	IndexWorkDir string
 	IndexId      uint64
+	TrainedAt    uint64
 	vdbCRwLock   sync.RWMutex
 }
+
+const (
+	RerankModeDefault = int(C.RERANK_MODE_DEFAULT) // -1: follow instance default (Full rerank unless VQINDEX_RERANK env is set)
+	RerankModeOff     = int(C.RERANK_MODE_OFF)     // 0: disable rerank
+	RerankModeSingle  = int(C.RERANK_MODE_SINGLE)  // 1: single-segment Tier-1 rerank only
+	RerankModeFull    = int(C.RERANK_MODE_FULL)    // 2: full Tier-1 + Tier-2 cross-segment rerank (default)
+)
 
 const (
 	IndexStateNone    = "INDEX_STATE_NONE"
@@ -89,10 +104,65 @@ var CRetCodeMap = map[C.ret_code_t]string{
 	C.ret_code_t(C.RET_CODE_NOINIT):       RetCodeNoInit,
 }
 
-func NewScaNNIndex(indexWorkDir string, dimIn int, indexId uint64) (vdb *ScaNNIndex, err error) {
-	if !utils.Exists(indexWorkDir) {
-		utils.CreateDirPath(indexWorkDir)
+type indexMeta struct {
+	Dim       int    `json:"dim"`
+	TrainedAt uint64 `json:"trained_at"`
+}
+
+func readIndexMeta(workDir string) (*indexMeta, error) {
+	metaPath := filepath.Join(workDir, "index_meta.json")
+	f, err := os.Open(metaPath)
+	if err != nil {
+		return nil, err
 	}
+	defer func() { _ = f.Close() }()
+	var m indexMeta
+	if err := json.NewDecoder(f).Decode(&m); err != nil {
+		return nil, err
+	}
+	if m.Dim <= 0 {
+		return nil, fmt.Errorf("invalid dim in %s", metaPath)
+	}
+	return &m, nil
+}
+
+func writeIndexMeta(workDir string, dim int, trainedAt uint64) {
+	if dim <= 0 {
+		return
+	}
+	metaPath := filepath.Join(workDir, "index_meta.json")
+	_ = os.MkdirAll(workDir, 0700)
+	f, err := os.Create(metaPath)
+	if err != nil {
+		log.Warn().Err(err).Msgf("failed to write index meta: %s", metaPath)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_ = json.NewEncoder(f).Encode(indexMeta{Dim: dim, TrainedAt: trainedAt})
+}
+
+func NewScaNNIndex(indexWorkDir string, dimIn int, indexId uint64) (vdb *ScaNNIndex, err error) {
+	if err := utils.CreateDirPath(indexWorkDir); err != nil {
+		return nil, err
+	}
+
+	var trainedAt uint64 = 0
+
+	// Try to read existing meta
+	if meta, e := readIndexMeta(indexWorkDir); e == nil {
+		// If dim is not provided, use meta dim
+		if dimIn <= 0 {
+			dimIn = meta.Dim
+		} else if meta.Dim > 0 && meta.Dim != dimIn {
+			// If dim provided but differs from meta, warn
+			log.Warn().Str("work_dir", indexWorkDir).Int("dim_arg", dimIn).Int("dim_meta", meta.Dim).Msg("provided dim differs from index_meta.json; proceeding with provided dim")
+		}
+		trainedAt = meta.TrainedAt
+	} else if dimIn <= 0 {
+		// No meta and no dim provided
+		return nil, fmt.Errorf("cannot infer dim; no index_meta.json in %s", indexWorkDir)
+	}
+
 	workDirC := C.CString(indexWorkDir)
 	defer C.free(unsafe.Pointer(workDirC))
 	// config
@@ -116,7 +186,10 @@ func NewScaNNIndex(indexWorkDir string, dimIn int, indexId uint64) (vdb *ScaNNIn
 		Dim:          dimIn,
 		IndexWorkDir: indexWorkDir,
 		IndexId:      indexId,
+		TrainedAt:    trainedAt,
 	}
+	// persist meta to ensure future loads can infer dim and preserve TrainedAt
+	writeIndexMeta(indexWorkDir, dimIn, trainedAt)
 
 	return
 }
@@ -135,17 +208,29 @@ func (vdb *ScaNNIndex) Destroy() {
 
 }
 
-func (vdb *ScaNNIndex) Search(xq []float32, k int, nprobe int, reorder int) ([][]VidScore, error) {
-	vdb.vdbCRwLock.RLock()
-	defer vdb.vdbCRwLock.RUnlock()
-
-	if vdb.vdbC == nil {
-		return nil, fmt.Errorf("index not initialized")
+func (vdb *ScaNNIndex) Search(ctx context.Context, xq []float32, k int, nprobe int, reorder int, rerankMode ...int) ([][]VidScore, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
+	if vdb.Dim <= 0 {
+		return nil, vqlerrors.New(vqlerrors.Unavailable, "index dim is 0")
+	}
+	if len(xq)%vdb.Dim != 0 {
+		return nil, vqlerrors.New(vqlerrors.InvalidArgument, "invalid xq size: %d not multiple of dim %d", len(xq), vdb.Dim)
+	}
 	nq := len(xq) / vdb.Dim
 	if nq < 1 {
-		return nil, fmt.Errorf("invalid xq size")
+		return nil, vqlerrors.New(vqlerrors.InvalidArgument, "invalid xq size")
+	}
+	if k <= 0 {
+		return nil, vqlerrors.New(vqlerrors.InvalidArgument, "topk must be greater than 0")
+	}
+	mode := RerankModeDefault
+	if len(rerankMode) > 0 {
+		mode = rerankMode[0]
+	}
+	if mode < RerankModeDefault || mode > RerankModeFull {
+		return nil, vqlerrors.New(vqlerrors.InvalidArgument, "invalid rerank mode: %d (expected 0=off, 1=single, 2=full)", mode)
 	}
 
 	var searchParams C.params_search_t
@@ -154,16 +239,41 @@ func (vdb *ScaNNIndex) Search(xq []float32, k int, nprobe int, reorder int) ([][
 	searchParams.nprobe_ = C.uint32_t(nprobe)
 	searchResult := make([]C.result_search_t, nq*k)
 
-	exeCodeC, _ := conc.GetSQPool().Submit(func() (any, error) {
-		exeCode := C.vqindex_search(vdb.vdbC, (*C.float)(&xq[0]), C.int(len(xq)), (*C.result_search_t)(&searchResult[0]), searchParams)
+	future := conc.GetSQPool().Submit(func() (any, error) {
+		vdb.vdbCRwLock.RLock()
+		defer vdb.vdbCRwLock.RUnlock()
+
+		if vdb.vdbC == nil {
+			return nil, vqlerrors.New(vqlerrors.Unavailable, "index not initialized")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		exeCode := C.vqindex_search_mode(vdb.vdbC, (*C.float)(&xq[0]), C.int(len(xq)), (*C.result_search_t)(&searchResult[0]), searchParams, C.int32_t(mode))
 		return exeCode, nil
-	}).Await()
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, vqlerrors.Wrap(vqlerrors.Unavailable, ctx.Err(), "search index timeout")
+	case <-future.Inner():
+	}
+
+	exeCodeC, err := future.Await()
+	if err != nil {
+		if err == context.DeadlineExceeded || err == context.Canceled {
+			return nil, vqlerrors.Wrap(vqlerrors.Unavailable, err, "search index timeout")
+		}
+		return nil, err
+	}
 	exeCode := exeCodeC.(C.ret_code_t)
 	//exeCode := C.vqindex_search(vdb.vdbC, (*C.float)(&xq[0]), C.int(len(xq)), (*C.result_search_t)(&searchResult[0]), searchParams)
 	if exeCode != 0 {
 		//log.Errorf("search failed")
 		log.Error().Msgf("search failed, exeCode: %v, msg: %s", exeCode, CRetCodeMap[exeCode])
-		return nil, fmt.Errorf("search failed")
+		return nil, vqlerrors.New(vqlerrors.Internal, "search failed: %s", CRetCodeMap[exeCode])
 	}
 	res := make([][]VidScore, nq)
 
@@ -182,39 +292,64 @@ func (vdb *ScaNNIndex) Search(xq []float32, k int, nprobe int, reorder int) ([][
 	return res, nil
 }
 
-func (vdb *ScaNNIndex) AddWithIDs(vectors [][]float32, vids []int64) bool {
+func (vdb *ScaNNIndex) AddWithIDs(vectors [][]float32, vids []int64) error {
 	vdb.vdbCRwLock.Lock()
 	defer vdb.vdbCRwLock.Unlock()
 
+	if vdb.vdbC == nil {
+		return vqlerrors.New(vqlerrors.Unavailable, "index not initialized")
+	}
 	flattenedVectors := utils.FlattenFloat32Slice(vectors)
 
 	nb := len(vids)
-	if len(flattenedVectors) != nb*vdb.Dim {
-		log.Error().Msgf("invalid length of vectors, want %v, have %v, nb %v, vdb.Dim %v ", nb*vdb.Dim, len(flattenedVectors), nb, vdb.Dim)
-		return false
+	if nb == 0 {
+		return vqlerrors.New(vqlerrors.InvalidArgument, "vectors is empty")
 	}
-	exeCodeC, _ := conc.GetDynamicPool().Submit(func() (any, error) {
+	if len(flattenedVectors) != nb*vdb.Dim {
+		err := vqlerrors.New(vqlerrors.InvalidArgument, "invalid length of vectors, want %v, have %v, nb %v, dim %v", nb*vdb.Dim, len(flattenedVectors), nb, vdb.Dim)
+		log.Error().Err(err).Msg("invalid vector length")
+		return err
+	}
+	exeCodeC, err := conc.GetDynamicPool().Submit(func() (any, error) {
 		exeCode := C.vqindex_add(vdb.vdbC, (*C.float)(&flattenedVectors[0]), C.uint64_t(nb*vdb.Dim), (*C.int64_t)(&vids[0]))
 		return exeCode, nil
 	}).Await()
+	if err != nil {
+		return err
+	}
 
 	exeCode := exeCodeC.(C.ret_code_t)
 	//exeCode := C.vqindex_add(vdb.vdbC, (*C.float)(&flattenedVectors[0]), C.uint64_t(nb*vdb.Dim), (*C.int64_t)(&vids[0]))
 	if exeCode != 0 {
 		log.Error().Msgf("add failed, exeCode: %v,  msg: %s", exeCode, CRetCodeMap[exeCode])
-		return false
+		return vqlerrors.New(vqlerrors.Internal, "add failed: %s", CRetCodeMap[exeCode])
 	}
 	log.Info().Msgf("AddWithIDs success, nb %v", nb)
-	return true
+	return nil
 }
 
 func (vdb *ScaNNIndex) Statistics() IndexStatistics {
 	vdb.vdbCRwLock.RLock()
 	defer vdb.vdbCRwLock.RUnlock()
-	statisticsC, _ := conc.GetDynamicPool().Submit(func() (any, error) {
+	if vdb.vdbC == nil {
+		return IndexStatistics{
+			VecDim:    int32(vdb.Dim),
+			Status:    IndexStateNoInit,
+			TrainedAt: vdb.TrainedAt,
+		}
+	}
+	statisticsC, err := conc.GetDynamicPool().Submit(func() (any, error) {
 		statisticsC := C.vqindex_stats(vdb.vdbC)
 		return statisticsC, nil
 	}).Await()
+	if err != nil {
+		log.Error().Err(err).Uint64("index_id", vdb.IndexId).Msg("get index statistics failed")
+		return IndexStatistics{
+			VecDim:    int32(vdb.Dim),
+			Status:    IndexStateUnknown,
+			TrainedAt: vdb.TrainedAt,
+		}
+	}
 
 	statistics := statisticsC.(C.index_stats_t)
 
@@ -252,6 +387,7 @@ func (vdb *ScaNNIndex) Statistics() IndexStatistics {
 		BruteThreshold: bruteThreshold,
 		IsBrute:        isBrute,
 		Status:         status,
+		TrainedAt:      vdb.TrainedAt,
 	}
 	return stat
 }
@@ -274,6 +410,12 @@ func (vdb *ScaNNIndex) Train(numThreads int) error {
 		return errMsg
 	}
 
+	vdb.vdbCRwLock.Lock()
+	defer vdb.vdbCRwLock.Unlock()
+
+	if vdb.vdbC == nil {
+		return vqlerrors.New(vqlerrors.Unavailable, "index not initialized")
+	}
 	// train and dump index
 	exeCode := C.vqindex_train(vdb.vdbC, trainType, trainNlist, trainNthreads)
 	if exeCode != 0 {
@@ -287,9 +429,12 @@ func (vdb *ScaNNIndex) Train(numThreads int) error {
 }
 
 func (vdb *ScaNNIndex) Dump() error {
-	vdb.vdbCRwLock.RLock()
-	defer vdb.vdbCRwLock.RUnlock()
+	vdb.vdbCRwLock.Lock()
+	defer vdb.vdbCRwLock.Unlock()
 
+	if vdb.vdbC == nil {
+		return vqlerrors.New(vqlerrors.Unavailable, "index not initialized")
+	}
 	exeCode := C.vqindex_dump(vdb.vdbC)
 	if exeCode != 0 {
 		errMsg := fmt.Errorf("dump failed, exeCode: %v", exeCode)
@@ -297,6 +442,7 @@ func (vdb *ScaNNIndex) Dump() error {
 		return errMsg
 	} else {
 		log.Info().Msgf("dump success")
+		writeIndexMeta(vdb.IndexWorkDir, vdb.Dim, vdb.TrainedAt)
 		return nil
 	}
 }

@@ -29,7 +29,7 @@ func (sm *SegmentMetadata) GetByid(id int) *Metadata {
 	if id >= len(sm.metadata) {
 		return nil
 	}
-	return sm.metadata[id]
+	return cloneMetadata(sm.metadata[id])
 }
 
 func (sm *SegmentMetadata) DeleteByVqid(vqid string) bool {
@@ -74,7 +74,7 @@ func (sm *SegmentMetadata) GetByVqid(vqid string) *Metadata {
 			continue
 		}
 		if sm.metadata[i].Vqid == vqid {
-			return sm.metadata[i]
+			return cloneMetadata(sm.metadata[i])
 		}
 	}
 	return nil
@@ -84,4 +84,15 @@ func (sm *SegmentMetadata) Size() int {
 	sm.metadataRwLock.RLock()
 	defer sm.metadataRwLock.RUnlock()
 	return len(sm.metadata)
+}
+
+func cloneMetadata(metadata *Metadata) *Metadata {
+	if metadata == nil {
+		return nil
+	}
+	cloned := *metadata
+	if metadata.Data != nil {
+		cloned.Data = append([]byte(nil), metadata.Data...)
+	}
+	return &cloned
 }

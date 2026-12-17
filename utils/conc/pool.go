@@ -4,9 +4,11 @@ package conc
 
 import (
 	"fmt"
-	ants "github.com/panjf2000/ants/v2"
 	"runtime"
 	"sync"
+	"time"
+
+	ants "github.com/panjf2000/ants/v2"
 )
 
 // A goroutine conc
@@ -48,10 +50,17 @@ func NewDefaultPool[T any]() *Pool[T] {
 func (pool *Pool[T]) Submit(method func() (T, error)) *Future[T] {
 	future := newFuture[T]()
 	err := pool.inner.Submit(func() {
-		defer close(future.ch)
+		defer func() {
+			future.done.Store(true)
+			close(future.ch)
+		}()
 		defer func() {
 			if x := recover(); x != nil {
 				future.err = fmt.Errorf("panicked with error: %v", x)
+				if pool.opt.concealPanic {
+					pool.opt.handlePanic(x)
+					return
+				}
 				panic(x) // throw panic out
 			}
 		}()
@@ -62,12 +71,12 @@ func (pool *Pool[T]) Submit(method func() (T, error)) *Future[T] {
 		res, err := method()
 		if err != nil {
 			future.err = err
-		} else {
-			future.value = res
 		}
+		future.value = res
 	})
 	if err != nil {
 		future.err = err
+		future.done.Store(true)
 		close(future.ch)
 	}
 
@@ -89,8 +98,37 @@ func (pool *Pool[T]) Free() int {
 	return pool.inner.Free()
 }
 
+// Waiting returns the number of tasks waiting to be executed.
+func (pool *Pool[T]) Waiting() int {
+	return pool.inner.Waiting()
+}
+
+func (pool *Pool[T]) IsClosed() bool {
+	return pool.inner.IsClosed()
+}
+
 func (pool *Pool[T]) Release() {
 	pool.inner.Release()
+}
+
+func (pool *Pool[T]) ReleaseTimeout(timeout time.Duration) error {
+	return pool.inner.ReleaseTimeout(timeout)
+}
+
+func (pool *Pool[T]) Resize(size int) error {
+	if pool.opt.preAlloc {
+		return fmt.Errorf("cannot resize pre-alloc pool")
+	}
+	if size <= 0 {
+		return fmt.Errorf("pool size must be positive: %d", size)
+	}
+	pool.inner.Tune(size)
+	return nil
+}
+
+func Zero[T any]() T {
+	var zero T
+	return zero
 }
 
 // WarmupPool do warm up logic for each goroutine in conc
@@ -104,7 +142,9 @@ func WarmupPool[T any](pool *Pool[T], warmup func()) {
 			warmup()
 			wg.Done()
 			<-ch
-			return *new(T), nil
+			//return *new(T), nil
+			return Zero[T](), nil
+
 		})
 	}
 	wg.Wait()

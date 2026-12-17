@@ -20,6 +20,8 @@ The following image comes from ScaNN.
 # Features
 
 - [x] RESTful API
+- [x] gRPC API
+- [x] Python SDK (HTTP & gRPC)
 - [x] Simple and Lightweight
 - [x] Fast
 
@@ -59,12 +61,13 @@ go build cmd/vqlite.go
 ## Docker
 
 First, copy the vqlite.yaml to your machine and make appropriate modifications.
+For build options such as `GO_VERSION`, `VQINDEX_CPU_OPT`, and `VQINDEX_HWY_TARGETS`, see [Docker Build](docs/docker.md).
 
 ```bash 
 
 docker pull ghcr.io/vqlite/vqlite:latest
 
-docker run --restart=always -d --name vqlite -p 8880:8880 \ 
+docker run --restart=always -d --name vqlite -p 8880:8880 -p 8881:8881 \ 
     -v $(pwd)/vqlite.yaml:/app/vqlite.yaml \
     -v $(pwd)/vqlite_data:/app/vqlite_data \
     vqlite
@@ -73,6 +76,87 @@ docker run --restart=always -d --name vqlite -p 8880:8880 \
 ## Example of use
 
 You can check the python_sdk directory for sample code.
+
+Both HTTP and gRPC clients are available under `python_sdk/`.
+
+# Configuration
+
+VQLite is configured via `vqlite.yaml`. Below is a complete example with all available options:
+
+```yaml
+serviceConfig:
+  host: 0.0.0.0                    # Listen address
+  port: 8880                        # HTTP port
+  grpcPort: 0                       # gRPC port. 0 or omitted means HTTP port + 1
+  runMode: debug                    # "debug" enables debug-level logging; any other value uses info level
+  dataPath: ./vqlite_data           # Directory for collection data
+  segmentVectorMaxSize: 10000000    # Max vectors per segment before auto-splitting
+  segmentLoadConcurrency: 4         # Number of segments to load concurrently on startup
+  cgoSearchPoolSize: 0              # Search cgo worker pool size. 0 means runtime.GOMAXPROCS(0)
+  cgoDynamicPoolSize: 0             # Add/statistics cgo worker pool size. 0 means runtime.GOMAXPROCS(0)
+
+loggingConfig:
+  consoleLoggingEnabled: true       # Print logs to stderr
+  encodeLogsAsJson: false           # true = JSON output, false = human-readable colored output
+  fileLoggingEnabled: true          # Write logs to a rolling file
+  directory: ./logs                 # Log file directory
+  filename: vqlite.log              # Log file name
+  maxSize: 100                      # Max log file size in MB before rotation
+  maxBackups: 3                     # Number of rotated log files to keep
+  maxAge: 30                        # Max days to retain old log files
+```
+
+### Configuration Notes
+
+- **`segmentLoadConcurrency`**: Controls how many segments are loaded in parallel when a collection is loaded. Higher values speed up startup with many segments but consume more memory. Default: `4`.
+- **`cgoSearchPoolSize` / `cgoDynamicPoolSize`**: Bound cgo calls so native search/add/statistics work cannot create unbounded OS threads. Default `0` means `runtime.GOMAXPROCS(0)`.
+- **`grpcPort`**: Defaults to `port + 1` when omitted or set to `0`. Set a positive value to bind gRPC to an explicit port.
+- **`loggingConfig`**: Missing logging fields use the built-in defaults.
+- All config values can be overridden via environment variables with the prefix `VQLITE_`, using underscores for nesting (e.g., `VQLITE_SERVICECONFIG_SEGMENTLOADCONCURRENCY=8`).
+
+# gRPC API
+
+VQLite exposes a gRPC interface on `serviceConfig.grpcPort`, or `serviceConfig.port + 1` when `grpcPort` is omitted or `0`. The proto definition is at `proto/vqlite.proto`.
+
+### Python gRPC SDK
+
+Install dependencies:
+
+```bash
+cd python_sdk/grpc_client
+pip install -r requirements.txt
+```
+
+Quick usage:
+
+```python
+from python_sdk.grpc_client.vqlite_grpc_client import VqliteGrpcClient
+
+with VqliteGrpcClient(host='localhost', port=8881) as client:
+    # Create a collection
+    client.create_collection(name='my_collection', dim=128)
+
+    # Add a document
+    client.add_document(
+        collection_name='my_collection',
+        vqid='doc_1',
+        metadata={'title': 'example'},
+        vectors=[[0.1] * 128],
+    )
+
+    # Train the index
+    client.train_collection('my_collection')
+
+    # Search
+    results = client.search_collection(
+        collection_name='my_collection',
+        vectors=[[0.1] * 128],
+        topk=10,
+    )
+    print(results)
+```
+
+The SDK includes automatic retry, reconnection, and client-side input validation (vector shape, collection name, query option defaults).
 
 # Tips
 

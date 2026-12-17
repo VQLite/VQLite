@@ -2,8 +2,9 @@ package utils
 
 import (
 	"context"
-	"github.com/rs/zerolog/log"
 	"sync"
+
+	"github.com/rs/zerolog/log"
 )
 
 // Queue holds name, list of jobs and context with cancel.
